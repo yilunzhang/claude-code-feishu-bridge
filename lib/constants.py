@@ -132,7 +132,9 @@ SAY_ACT = "say"
 SAY_TEXT_MAX = 500
 CARD_ACTION_MSG_TYPE = "card_action"   # 投递 payload 的 message_type;不进 SUPPORTED_MSG_TYPES(那是入站消息的门)
 
-SUPPORTED_MSG_TYPES = ("text", "image", "file", "post")
+# interactive = 卡片消息(别的 agent / 机器人在群里多半发卡片);lark-cli 已把正文渲染成
+# `<card>…</card>` 文本放在顶层 content,按普通文本同路处理即可。
+SUPPORTED_MSG_TYPES = ("text", "image", "file", "post", "interactive")
 MEDIA_MSG_TYPES = ("image", "file")
 # 白名单直投时 payload 的 approved_by 值。**不留 None** —— None 是 owner 本人的语义,
 # 混用会让 agent 把白名单成员的消息当成 owner 本人发的(信任级别不同)。

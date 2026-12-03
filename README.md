@@ -84,6 +84,7 @@ bind 完整握手需要 CC 侧:listener 由 plugin monitor(`monitors/monitors.js
 - **直投白名单**(v1.5.3):`(群, 人)` 双精确匹配命中 `allowlist.json` 的成员**免审批卡直投**,详见 🅘。
 - **card say**:session 往绑定群发带按钮的卡片,按钮 value 写 `{"act":"say","text":"…"}`;**owner 本人**点击 = owner 在群里说了 `text`,投进该群绑定的 session(卡片上打 👀)。其他人点击、群无 active 绑定、`text` 空或超 500 字一律不投递。按钮显示的字须与 `text` 一致(owner 只看得见按钮)。用法见 SKILL.md「让 owner 点按钮决定」。
 - 每轮转发回群的 session 输出末尾带一行**页脚**:`🧠 <上下文K> · <模型> · <effort>`(上方一条分隔线),让你一眼看到该 session 当前 context 占用 / 模型 / effort。详见「已知限制 🅔」。
+- **卡片消息**(`interactive`,别的 agent / 机器人在群里多半发卡片)与文本同路:正文取 lark-cli 渲染好的 `<card>…</card>` 文本;机器人不是 owner,照样走审批卡(要免审批就把它的 app_id 当 `--open-id` 加进白名单)。
 - image/file 会下载到本地,payload 给绝对路径;member 附件批准前不下载(**白名单成员除外** —— 已授权,与 owner 同路直接下载)。
 - 未绑定群 @bot → "未绑定"提示;绑定 session 已关 → "已关闭"提示(有冷却限速)。
 - 敏感操作前 `/feishu-bridge:bridge unbind`(立即生效),事后 rebind。

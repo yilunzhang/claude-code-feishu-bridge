@@ -8,7 +8,7 @@ INBOUND_NOTICE = {
     "session_closed": "⚠️ 绑定的 CC session 已关闭。在本机重新运行 /feishu-bridge:bridge bind 可恢复。",
 }
 
-UNSUPPORTED_NOTICE = "⚠️ 暂不支持此消息类型(支持 text / image / file / post)。"
+UNSUPPORTED_NOTICE = "⚠️ 暂不支持此消息类型(支持 text / image / file / post / 卡片)。"
 
 
 # ---- fetch_hint(非纯文本消息 → 告诉 agent 附件可自取)----

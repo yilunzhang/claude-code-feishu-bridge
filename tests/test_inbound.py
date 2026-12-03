@@ -192,6 +192,20 @@ class TestActiveGate:
         j = env.jobs("unsupported_notice")
         assert len(j) == 1 and j[0]["idempotency_key"] == "un:om_1"
 
+    def test_bot_card_message_goes_to_approval_with_card_text(self, env):
+        """别的 agent(机器人)在群里发卡片 @本 bot:不能回「暂不支持」,要和成员消息一样
+        走审批卡,且卡片正文(lark-cli 渲染的 `<card>…</card>`)进预览。"""
+        env.make_binding(status="active")
+        env.arm_mget([mget_snapshot("om_1", CHAT, "cli_other_agent", msg_type="interactive",
+                                    sender_type="app",
+                                    content="<card>\n卡在网络层：403\n</card>",
+                                    mentions=[bot_mention(APP_ID)])])
+        env.recv_event(sender_id="cli_other_agent", message_type="interactive")
+        assert env.inbox_row("om_1")["state"] == "awaiting_approval"
+        assert env.jobs("unsupported_notice") == []
+        card = env.jobs("approval_card")
+        assert len(card) == 1 and "卡在网络层：403" in card[0]["body"]
+
     def test_owner_post_text_extracted(self, env):
         bid = env.make_binding(status="active")
         env.arm_mget([mget_snapshot("om_1", CHAT, OWNER, msg_type="post", text="富文本正文",
