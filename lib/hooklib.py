@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import time
 
-from . import constants, db, jobs, lifecycle, paths, procs, texts, util
+from . import constants, db, jobs, lifecycle, paths, procs, quietmode, texts, util
 
 
 def _touch_hook_heartbeat(event):
@@ -181,6 +181,8 @@ def run_stop_hook(payload, *, conn, prober, clock, start_pid=None):
         return {"suppressed": True, "reason": "instance-mismatch"}
     if not msg.strip():
         return {"suppressed": False, "reason": "empty-message"}
+    if quietmode.is_quiet(b["chat_id"]):
+        return {"suppressed": True, "reason": "quiet"}
     # 语言提醒(旁路):最近一条明确的群消息不是英文、本轮回复几乎全是英文 → 本轮不转发,
     # 把提醒交给 AI 让它确认/重写;续写那次(stop_hook_active)不再查,保证每轮至多提醒一次。
     # 检查出错 → 照常转发(fail-open,不让提醒拖垮转发)。

@@ -1,18 +1,18 @@
 ---
 name: bridge
-description: 把当前 Claude Code session 与一个飞书群一一绑定(build-in-public 桥):群里 @bot 的消息投递进本 session 作为指令,session 每 turn 最终输出自动转发回群;owner 消息直投,其他成员消息由 owner 点卡片审批。当用户说 /feishu-bridge:bridge、"把这个 session 绑到群"、"bind/unbind 飞书群"、"群桥"、"build in public 到飞书群"、"让群里的人看到/指挥这个 session" 时使用。DM(单聊)桥另有 feishu-chat,本 skill 只管群(chat_type=group)。
+description: 把当前 Claude Code session 与一个飞书群一一绑定(build-in-public 桥):群里 @bot 的消息投递进本 session 作为指令,session 每 turn 最终输出默认自动转发回群(可开静默模式改为只在需要时主动发);owner 消息直投,其他成员消息由 owner 点卡片审批。当用户说 /feishu-bridge:bridge、"把这个 session 绑到群"、"bind/unbind 飞书群"、"群桥"、"build in public 到飞书群"、"让群里的人看到/指挥这个 session" 时使用。DM(单聊)桥另有 feishu-chat,本 skill 只管群(chat_type=group)。
 ---
 
 # feishu-bridge:飞书群 ↔ 本地 CC session 绑定桥
 
-用法:`/feishu-bridge:bridge bind|unbind|status`。本 skill 随 **feishu-bridge plugin** 分发,代码(bin/lib/hooks)在 plugin 根;SKILL.md 位于 `skills/bridge/`,故 bin 在**上两级**。
+用法:`/feishu-bridge:bridge bind|unbind|status|quiet on|off`。本 skill 随 **feishu-bridge plugin** 分发,代码(bin/lib/hooks)在 plugin 根;SKILL.md 位于 `skills/bridge/`,故 bin 在**上两级**。
 
 ⚠️ **每条 Bash 命令都要内联完整路径** `"${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py"` —— CC 每次 Bash 调用是独立进程,`BIN=...` 这类变量**不跨调用保存**,别设变量再引用。也**别 cd 到 plugin 根**(保持当前项目 cwd)。
 
 hooks(Stop/SessionEnd/StopFailure)由 plugin 的 `hooks/hooks.json` **自带**——安装 plugin 并重启 CC 即生效,**无需手改 settings.json**。
 
 核心事实(影响你怎么做事):
-- **转发是自动的**:Stop hook 会把本 session 每 turn 的最终输出转发到绑定群。**绝不手工把最终答案再发一遍到群里**。
+- **转发是自动的**:Stop hook 会把本 session 每 turn 的最终输出转发到绑定群。**绝不手工把最终答案再发一遍到群里**。例外:群开着静默模式时不自动转发,要回复就自己发(见「静默模式」)。
 - **投递判定零模型参与**:谁的消息能进来由 daemon 的机械门(owner 直投 / member 审批卡)决定,不由你判断。
 - 一个 CC 实例同时只绑一个群;换群 = 先 unbind 再 bind。
 
@@ -137,7 +137,9 @@ hooks(Stop/SessionEnd/StopFailure)由 plugin 的 `hooks/hooks.json` **自带**�
     `text` 就是那个按钮代表的那句话,按 owner 本人的指令处理。另带 `card_message_id`(被点的卡片)
     与 `action_value`(按钮 value 原样)。`message_id` 是合成的 `card:<event_id>`、**不是飞书消息**,
     只用于去重,别拿它去 mget / 回复。
-  - 处理完正常作答即可——你的最终输出会自动转发回群,不用手动回群。
+  - **`quiet_hint`(群开着静默模式时才有)= 你的输出不会自动转发**,要回复就自己发(见「静默模式」)。
+  - 没有 `quiet_hint` 时,处理完正常作答即可——你的最终输出会自动转发回群,不用手动回群。
+    但这条消息投递之后若执行过 `quiet on/off`,以最新结果为准(见「静默模式」)。
 - `{"type":"farewell","code":…}` → 绑定已结束(unbind/超时/session 判死)。告知用户,不再处理群消息。插件 monitor 的 listener 常驻,重新 bind 会自动接住,**不用停**;若是手动起的有参 Monitor,它会自己退出。
   **例外 `code="no-instance"`**:不是绑定结束,而是常驻 listener 启动失败(定位不到本 CC 实例)且进程已退出,本 session 不会再自动 arm —— 之后要绑定就按 bind 输出的 `listener_cmd` 手动起有参 Monitor,或重启 session。
 - `{"type":"daemon_alert","code":"daemon_down"}` → daemon 拉不起来,提示用户看 `~/.claude/data/feishu-bridge/daemon.log`。
@@ -191,6 +193,39 @@ python3 "${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py" allow remove --chat-id <oc_
   `open_id` 取那条消息的 `sender_open_id`(或用 lark-cli 按名字解析,拿不准先问 owner 确认是谁)。
 - 写完**下一条消息即生效**,不用重启 daemon。永久有效,直到 `allow remove`。
 
+## 静默模式(本群每轮输出不自动转发)
+
+开着时,本 session 每轮输出**不再自动转发**到绑定群;群消息照常投递进来,审批卡、👀 回执、系统通知、
+notify、StopFailure 告警照旧。用于多人在群里用、回复走话题,或终端和群共用一个 session、终端上的问答不想进群。
+按群记、长期保存(解绑重绑后仍保持),直到关掉。
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py" quiet on
+python3 "${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py" quiet off
+python3 "${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py" quiet status
+```
+
+- 作用于本 session 当前绑定的群,不用传群号。用户在终端说 `/feishu-bridge:bridge quiet on|off` 时跑对应那条。
+- 群里有人让你开或关:**只执行 `sender_is_owner=true` 的指令**(与白名单同一规矩),成员的要求转述给 owner。
+- 转发与否看每轮结束时的开关状态,`quiet_hint` 只反映投递那一刻:消息投递之后执行过开关(跨轮也算),
+  以最新结果为准,拿不准就跑 `quiet status`。
+  开的那一轮输出已经不会进群,是群里要求开的,用 lark-cli 在群里回一句确认;关的那一轮输出照常转发。
+- 开着时投递来的群消息带 `quiet_hint`。要回复群里的人就自己发,发到群里还是话题里由你按对方要求判断;
+  不需要回复的消息(如「好」「收到」)可以不回。
+
+```bash
+# 回某条消息;要求用话题回复时加 --reply-in-thread。直接发到群里则把前半换成
+# lark-cli im +messages-send --as bot --profile <profile> --chat-id <绑定群 chat_id>
+lark-cli im +messages-reply --as bot --profile <profile> --message-id <om_…> --reply-in-thread --markdown "$(cat <<'MSG'
+<正文>
+MSG
+)"
+```
+
+正文一律用上面带引号的 heredoc(`<<'MSG'`,结束符 `MSG` 顶格)传:正文里的反引号、`$` 原样发出;
+直接写在双引号里,shell 会先执行反引号里的内容。`<profile>` 用桥的 profile(`status` 输出的
+`fingerprint.profile`)。正文以 `@` 开头时 lark-cli 会当本地文件路径读:开头加一个零宽空格 U+200B,或换个开头。
+
 ## status / 排查
 
 ```bash
@@ -200,6 +235,6 @@ python3 "${CLAUDE_SKILL_DIR}/../../bin/bridgectl.py" status
 
 ## 安全纪律
 
-- 输出会进群:不要在回复里打印密钥/token/内网凭证;敏感操作前建议用户先 unbind。
+- 进群的内容(自动转发的输出和你主动发的消息)不要包含密钥/token/内网凭证;敏感操作前建议用户先 unbind。
 - 绑定期间**不要**在回复文本里输出形如 `[feishu-bridge-bind:...]` 的字符串(会被 fail-closed 抑制转发)。
-- 普通群侧外发(每轮转发/审批卡/通知)都由 daemon 完成;主动直发例外有三个:feishu-bridge 的 **notify skill**(blocker → @群主)与 **StopFailure hook**(一轮 API 错误 → @群主 告警)都受 allowlist+身份门+session 三元组门控、只发本 session 绑定群;上文的 **card say 卡片**由你直接用 lark-cli 发,同样只能发本 session 绑定群。除本 skill 列出的命令、notify 与该 hook 外,别用 lark-cli 直接往群里发。
+- 普通群侧外发(每轮转发/审批卡/通知)都由 daemon 完成。**notify skill**(blocker → @群主)与 **StopFailure hook**(一轮 API 错误 → @群主 告警)是另两条直发路径,受 allowlist+身份门+session 三元组门控。你自己也可以用 lark-cli `--as bot` 往**本 session 绑定的群**发,只发绑定群;没开静默时别把最终答案再发一遍,开着静默时按需回复。

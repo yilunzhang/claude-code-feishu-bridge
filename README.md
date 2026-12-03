@@ -1,7 +1,7 @@
 # feishu-bridge — 飞书群 ↔ 本地 Claude Code session 绑定桥(Claude Code plugin)
 
 设计:`~/csr/knowledge/feishu-bridge-plan.md` v7(七轮 codex 对抗评审收敛)。
-定位:build-in-public 桥。本地 CC session 与飞书群一一绑定;群内 @bot 消息投递进 session 作为指令;session 每 turn 最终输出自动转发回群。只管 `chat_type=group`(DM 桥 = `feishu-chat` skill)。
+定位:build-in-public 桥。本地 CC session 与飞书群一一绑定;群内 @bot 消息投递进 session 作为指令;session 每 turn 最终输出默认自动转发回群(可按群开静默模式,改由 agent 按需主动发)。只管 `chat_type=group`(DM 桥 = `feishu-chat` skill)。
 
 **打包形态 = 标准 Claude Code plugin**:plugin 根含 `.claude-plugin/plugin.json`、`skills/bridge/SKILL.md`(自动发现)、`hooks/hooks.json`(Stop/SessionEnd/StopFailure,自动加载),以及 `bin/ lib/ schema.sql tests/`。安装 plugin 即自带 hooks——**不再需要手改 `settings.json`**。
 
@@ -11,7 +11,7 @@
 飞书 ──WS── lark-cli event bus(自带)
               │ event consume ×2(daemon 持 stdin;stderr 监控 ready;SIGTERM 管理;退避重启)
               ▼
-  bridge daemon(flock 单例;单线程事件循环;bridge.db=SQLite WAL 唯一持久真相)
+  bridge daemon(flock 单例;单线程事件循环;bridge.db=SQLite WAL,绑定/投递/外发状态的持久真相)
     入站:去重→mget 快照(钉死 binding)→结构化@判定→门禁(owner 直投/白名单直投/member 审批卡)→deliveries
     审批:card.action.trigger 回调=单事务(去重+机械校验+CAS+入队/物化+通知)
     card say:按钮 value act=say 的回调另走一支 —— owner 本人点 + 群有 active 绑定 → 把 text 当 owner 消息直接入队(合成 message_id `card:<event_id>`)
@@ -84,6 +84,7 @@ bind 完整握手需要 CC 侧:listener 由 plugin monitor(`monitors/monitors.js
 - **直投白名单**(v1.5.3):`(群, 人)` 双精确匹配命中 `allowlist.json` 的成员**免审批卡直投**,详见 🅘。
 - **card say**:session 往绑定群发带按钮的卡片,按钮 value 写 `{"act":"say","text":"…"}`;**owner 本人**点击 = owner 在群里说了 `text`,投进该群绑定的 session(卡片上打 👀)。其他人点击、群无 active 绑定、`text` 空或超 500 字一律不投递。按钮显示的字须与 `text` 一致(owner 只看得见按钮)。用法见 SKILL.md「让 owner 点按钮决定」。
 - 每轮转发回群的 session 输出末尾带一行**页脚**:`🧠 <上下文K> · <模型> · <effort>`(上方一条分隔线),让你一眼看到该 session 当前 context 占用 / 模型 / effort。详见「已知限制 🅔」。
+- **静默模式**:`bridgectl quiet on|off|status` 作用于本 session 绑定的群。开着时 Stop hook 不转发每轮输出(语言提醒也不查),接收照常;审批卡、回执、系统通知、notify、StopFailure 告警照旧。按群记在 `quiet.json`,与白名单一样长期保存、每次判定读盘;文件缺失或损坏 = 不静默。开着时每条投递带 `quiet_hint`,agent 要回复就自己用 lark-cli 发(群里或话题里)。群里的开关指令只认 owner。用法见 SKILL.md「静默模式」。已知边界:开关作用于执行那一刻本 session 绑定的群 —— 群里下了开关指令、agent 还没执行就换绑到别的群,会改到新群(命令输出写明改的是哪个群)。
 - **卡片消息**(`interactive`,别的 agent / 机器人在群里多半发卡片)与文本同路:正文取 lark-cli 渲染好的 `<card>…</card>` 文本;机器人不是 owner,照样走审批卡(要免审批就把它的 app_id 当 `--open-id` 加进白名单)。
 - image/file 会下载到本地,payload 给绝对路径;member 附件批准前不下载(**白名单成员除外** —— 已授权,与 owner 同路直接下载)。
 - 未绑定群 @bot → "未绑定"提示;绑定 session 已关 → "已关闭"提示(有冷却限速)。
@@ -117,8 +118,9 @@ bind 完整握手需要 CC 侧:listener 由 plugin monitor(`monitors/monitors.js
 | 路径 | 内容 |
 |---|---|
 | `~/.claude/data/feishu-bridge/` | 数据目录(0700);**固定路径**——四类进程(hook/daemon/listener/CLI)共享同一 `bridge.db`,detached daemon 拿不到 `${CLAUDE_PLUGIN_DATA}`,故不随 plugin 走 |
-| ├ `bridge.db` | SQLite WAL,唯一持久真相(schema 见 `schema.sql`) |
+| ├ `bridge.db` | SQLite WAL,绑定/投递/外发状态的持久真相(schema 见 `schema.sql`) |
 | ├ `config.json` | 指纹:profile/app_id/bot_open_id/owner_open_id/cli_version(钉死) |
+| ├ `quiet.json` | 开着静默模式的群(`chat_ids`);agent 经 `bridgectl quiet` 改写,Stop hook 与 listener 每次判定读盘 |
 | ├ `bridge.lock` | daemon flock 单例锁 |
 | ├ `hook_heartbeat.stop` / `.session_end` | plugin hooks 生效哨兵(各 event 分开;记 event/墙钟 ms/plugin 版本/pkg_root;preflight/bind 据此 advisory 判 hooks 是否已加载,不做安全判定)。**StopFailure 无心跳**(罕发,非 liveness 信号) |
 | ├ `daemon.log` / `hook_drops.log` | daemon 日志 / hook fail-closed 丢弃记录 + StopFailure 告警未送达观测行(轮转,无正文) |
@@ -152,7 +154,7 @@ cd <plugin根> && python3 -m pytest tests/ -q
 - **回复语言提醒**:Stop hook 在转发前查一次 —— 本绑定最近一条语言明确的投递(owner 或被批准的成员;「A」「可以」这类看不出语言的跳过、往前找,最多 20 条)不是英文,而本轮回复几乎全是英文(去掉代码块/行内代码/链接路径后,非英文字母占比 <10%,且字母数 ≥40)→ 本轮**不转发**,经 CC 的 Stop `decision:block` 把提醒交给 AI,让它确认或用对方语言重写;续写那次(`stop_hook_active`)不再查,每轮至多提醒一次,群里只出现续写后的那版。只查「非英文提问 → 英文回复」一个方向;判定只看字符,用拉丁字母书写的非英文语言(法/德/西/越…)不覆盖;代码、链接路径、带 `_`/`.` 的标识符不计。检查出错 → 照常转发。**已知边界**:提醒后若续写被中断或出 API 错误,首版不会补发;别的 Stop hook 也要求续写时两版都可能转发(见上文共存限制)。实现在 `lib/langcheck.py` + `hooklib._language_reminder`。
   - 小瑕疵(可接受,不修):12000 字符 chunk 边界可能切断代码围栏(` ``` ` 跨 chunk)导致该处渲染略歪。个人轻量应用不做 markdown-aware 分块(过度设计)。
 - **🅔 每轮页脚(context/model/effort)= best-effort 装饰**:上下文 K 与模型读自 transcript(官方 transcript 异步写、可能**滞后约一个 turn** = 已知限制),effort 取自 Stop payload 为**当前值**;读不到 transcript / 无 usage / 记录损坏 → **整条页脚省略,绝不影响转发**(fail-open,页脚逻辑全在局部 `try` 内)。识别 assistant turn 依赖 transcript 记录带外层 `type=="assistant"`(已核实 CC 2.1.x;缺失则页脚省略 = fail-safe,故意不做 `message.role` 回退——它曾引入损坏 role 劫持权威的错值)。**只显 K,不显窗口/百分比**(上下文窗口无可靠来源,不臆测)。页脚经 `--markdown` 发送、内容全部来自 CC(非用户输入);model/effort 段已净化控制符/换行/NUL/孤立 surrogate → 保证可入库、argv 安全、不注入额外行。
-- **v1 不做**:thread 出站回复(审批卡的 reply 除外)、reaction 快捷审批、消息编辑/撤回跟踪、topic 群、离线自动补投(见 🅑;LaunchAgent 已决不做,见 🅐)、长输出转文件、卡片原地更新(晚点击无卡片刷新,结果以文本通知)、原子换绑、消费级 ACK、多 profile 多桥。
+- **v1 不做**:自动转发走 thread(审批卡的 reply 除外;agent 自己用 lark-cli 回话题不受此限)、reaction 快捷审批、消息编辑/撤回跟踪、topic 群、离线自动补投(见 🅑;LaunchAgent 已决不做,见 🅐)、长输出转文件、卡片原地更新(晚点击无卡片刷新,结果以文本通知)、原子换绑、消费级 ACK、多 profile 多桥。
 - **🅕 非文本消息的附件 = 给 agent 句柄自取(v1.4.2);`post` 零下载**:飞书把「图 + 文字」打包成 `post`,而自动下载只覆盖 `image`/`file` 两类(`MEDIA_MSG_TYPES`)→ **post 里的附件桥不下载**(`image`/`file` 仍照旧自动下、放 `media_paths`;hint 措辞已明确"先看 `media_paths`,没有的才自取",不谎称桥从不下载)。但 lark-cli **已把 `img_v3_…`/`file_…` 渲染进正文**,故 `msg_type != "text"` 时 payload 附 **`media_keys`**(`[{key,type}]`,保序去重)+ **`fetch_hint`**(每个 key 一条可直接跑的 `+messages-resources-download` 命令,带 `--as bot` 与桥的 `--profile`;无 key 时给 `+messages-mget` 兜底、**绝不编造 key**)。**判定看 `msg_type` 而非扫正文**:`image`/`file` 渲染成 `[图片]`/`(文件) 名字`、根本不含 key,「扫到才加」会漏;纯文本里粘了 key 样字符串则会误加。**新字段而非拼进 `text`**(`text` 是用户原话,不混入系统提示)。已知边界:`extract_text` 的 fallback 分支(顶层 `content` 缺失)丢 post 的 `img`/`media` 节点 → 那种情况扫不到 key,但 hint 仍在 + 有 mget 兜底;不递归解析原始 post 结构(过度设计)。`--output` 必须 cwd 相对路径,且 **lark-cli 会按 Content-Type 自动补扩展名 → 落盘路径 ≠ 传入路径**,故 hint 明确要求读返回的 `data.saved_path`。
 - **🅗 回复/引用消息 = 给 agent 句柄自取(v1.5.1)**:飞书把「回复/引用」放在快照**顶层 `reply_to`**,被引用的内容**一个字都不在正文里**。payload 附 **`reply_to`**(被引用的 message_id)+ **`reply_hint`**(可直接跑的 `+messages-mget` 命令,带 `--as bot` 与桥的 `--profile`);**不内联被引用内容** —— 被引用的常是 `merge_forward`(整段转发记录)或长贴,内联会成倍撑大每条 payload,而多数回复用不到它。**闸门与 🅕 相互独立**:带引用的消息 `msg_type` 仍是 `text`,套用 🅕 的 `msg_type != "text"` 会整个漏掉;「图 + 引用」两个 hint 并存,故 `reply_hint` / `fetch_hint` 是**两个独立字段**、不共用一个键。**嵌套资源**:`merge_forward` 里的图要用**被引用那条**的 `message_id` 下载(资源挂在它身上,不是当前这条),hint 里已注明。
 - **🅘 选群列表必须是全集,取不全宁可失败(v1.5.2)**:`im +chat-list` 不自动翻页(默认 page-size=20),只取首页会得到一个**和全集长得一模一样**的残缺列表——没有报错、条目也都是真的——于是「群不在列表里」被读成「这个群不存在」,下一步就是**新建一个重复群**(外发且不可逆)。`list_chats` 因此跟着 `has_more` 翻页,并且**凡不能证明取全了一律返回 None**(任一页失败 / `has_more` 非严格布尔 / 声称还有更多却无法证明有推进),绝不返回前缀。三条契约:① 终止只认 `has_more is False`;② **`page_token` 重复不代表没前进**——该接口实测从第 2 页起一直返回同一个 token 而内容照常推进,按「重复即失败」判会把能正常取全的路径判死;③ 推进以**本页有没有带来新 `chat_id`** 为准(空页 / 整页畸形 / 整页已见 id 都不算),否则会在那个恒定 token 上无限循环。同一 id 跨页重复只保留一次。**SKILL.md 侧配套**:建群前先问用户群名 → `+chat-search` 带 `--disable-search-by-user`(不带时默认**先按成员名搜**,搜一个人名会回上百个与群名无关的群)且同样翻页 → **只有群名完全相等才算命中** → 取不全就停下问、禁止进入建群;并明确这**只排除 user 可见范围内的同名群,不证明租户里不存在**。

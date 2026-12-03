@@ -43,6 +43,10 @@ def allowlist_path():
     return data_dir() / "allowlist.json"
 
 
+def quiet_path():
+    return data_dir() / "quiet.json"
+
+
 def lock_path():
     return data_dir() / "bridge.lock"
 

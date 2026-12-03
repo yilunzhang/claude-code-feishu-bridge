@@ -10,7 +10,7 @@ import sys
 import time
 
 from . import config as configmod
-from . import constants, db, jobs, lifecycle, paths, procs, texts, util
+from . import constants, db, jobs, lifecycle, paths, procs, quietmode, texts, util
 from . import runner as runner_mod
 
 
@@ -198,7 +198,7 @@ def bind_prepare(conn, cfg, clock, prober, chat_id, chat_name, cwd, start_pid):
     return {
         "binding_id": res["binding_id"],
         "marker": res["marker"],
-        "banner": texts.BIND_BANNER,
+        "banner": texts.BIND_BANNER_QUIET if quietmode.is_quiet(chat_id) else texts.BIND_BANNER,
         "listener_cmd": listener_cmd,
         "chat_id": chat_id,
         "chat_name": chat_name,

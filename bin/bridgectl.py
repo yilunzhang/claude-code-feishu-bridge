@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from lib import config as configmod  # noqa: E402
-from lib import constants, ctl, db, lifecycle, paths, procs, senderallow  # noqa: E402
+from lib import constants, ctl, db, lifecycle, paths, procs, quietmode, senderallow, texts  # noqa: E402
 from lib.clock import SystemClock  # noqa: E402
 from lib.runner import LarkRunner  # noqa: E402
 
@@ -193,6 +193,21 @@ def cmd_allow(args):
          "note": "已移除" if removed else "名单里没有这一条"})
 
 
+def cmd_quiet(args):
+    """静默模式开关,作用于本 CC 实例当前绑定的群;按群长期保存,本轮 Stop 就按新状态判定。"""
+    configmod.require_config()
+    row = ctl.resolve_instance_binding(open_db(), procs.SystemProber(), os.getppid())
+    if row is None:
+        out({"ok": False, "error": "本 CC 实例没有绑定群"}, 4)
+    if args.action != "status":
+        quietmode.set_quiet(row["chat_id"], args.action == "on")
+    res = {"ok": True, "chat": row["chat_name"] or row["chat_id"],
+           "quiet": quietmode.is_quiet(row["chat_id"])}
+    if args.action != "status":
+        res["note"] = texts.QUIET_ON_NOTE if res["quiet"] else texts.QUIET_OFF_NOTE
+    out(res)
+
+
 def main():
     p = argparse.ArgumentParser(prog="bridgectl")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -225,6 +240,9 @@ def main():
     sp.add_argument("--open-id", default=None)
     sp.add_argument("--note", default=None, help="备注(给人看,不参与判定)")
     sp.set_defaults(fn=cmd_allow)
+    sp = sub.add_parser("quiet", help="静默模式:本群每轮输出不自动转发")
+    sp.add_argument("action", choices=("on", "off", "status"))
+    sp.set_defaults(fn=cmd_quiet)
     args = p.parse_args()
     try:
         args.fn(args)
